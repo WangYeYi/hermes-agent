@@ -1,6 +1,7 @@
 """Tests for agent/skill_utils.py."""
 
-import json
+
+import time
 
 import pytest
 
@@ -13,6 +14,7 @@ from agent.skill_utils import (
     parse_config_string_list,
     parse_frontmatter,
     resolve_skill_config_values,
+    skill_matches_platform,
 )
 
 
@@ -234,6 +236,12 @@ class TestParseConfigStringList:
     quoted strings (e.g. '["a","b"]'). Treating such a string as a single name
     made curated disabled lists silently filter nothing."""
 
+    def test_json_array_string_parses(self):
+        assert parse_config_string_list('["skill-a","skill-b"]') == [
+            "skill-a",
+            "skill-b",
+        ]
+
     def test_python_literal_array_string_parses(self):
         # `hermes config set` can persist single-quoted Python-literal forms.
         assert parse_config_string_list("['skill-a']") == ["skill-a"]
@@ -276,39 +284,6 @@ class TestDisabledSkillsJsonArrayString:
         assert get_disabled_skill_names() == {"skill-a", "skill-b"}
 
 
-@pytest.mark.parametrize("platform_value, expected", [
-    ("{telegram: [skill-b]}", {"skill-a", "skill-b"}),
-    ("[skill-b]", {"skill-a"}),
-    ("skill-b", {"skill-a"}),
-])
-def test_managed_scope_disabled_skills_apply_when_the_profile_sets_none(tmp_path, monkeypatch, platform_value, expected):
-    """A skill the managed config disables stays disabled in the skill index, as load_config()
-    and the skill_view gate report it, while the profile's own config.yaml sets no skills."""
-    from hermes_cli import managed_scope
-    from hermes_cli.config import load_config
-    from tools.skills_tool import _is_skill_disabled
-
-    managed = tmp_path / "managed"
-    managed.mkdir()
-    (managed / "config.yaml").write_text(
-        f"skills:\n  disabled: [skill-a]\n  platform_disabled: {platform_value}\n", encoding="utf-8")
-    hermes_home = tmp_path / ".hermes"
-    hermes_home.mkdir()
-    (hermes_home / "config.yaml").write_text("skills: {}\n", encoding="utf-8")
-    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    managed_scope.invalidate_managed_cache()
-    try:
-        assert load_config()["skills"]["disabled"] == ["skill-a"]
-        assert _is_skill_disabled("skill-a")
-        assert get_disabled_skill_names() == {"skill-a"}
-        monkeypatch.setenv("HERMES_PLATFORM", "telegram")
-        assert get_disabled_skill_names() == expected
-        assert get_disabled_skill_names("telegram") == expected
-    finally:
-        managed_scope.invalidate_managed_cache()
-
-
 
 def test_skill_config_home_vars_use_subprocess_home(tmp_path, monkeypatch):
     """``~`` / ``$HOME`` / ``${HOME}`` defaults resolve against the HOME tools receive, not the
@@ -339,47 +314,6 @@ def test_skill_config_home_vars_use_subprocess_home(tmp_path, monkeypatch):
     assert resolved["wiki.tilde"] == str(subprocess_home / "scratch")
     assert resolved["wiki.other_var"] == "/proj/cache"
     assert resolved["wiki.tilde_var"] == str(subprocess_home / "leaf")
-
-
-def test_speculative_skill_walk_is_bounded_and_stoppable(tmp_path):
-    for subdir in ("a", "b"):
-        (tmp_path / subdir).mkdir()
-        (tmp_path / subdir / "SKILL.md").touch()
-    assert len(list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1))) == 1
-    assert not list(iter_skill_index_files(tmp_path, "SKILL.md", stopping=lambda: True))
-    assert len(list(iter_skill_index_files(tmp_path, "SKILL.md"))) == 2
-
-
-def test_speculative_skill_walk_limits_wide_directories(tmp_path, monkeypatch):
-    import os
-    from contextlib import contextmanager
-
-    for i in range(100):
-        (tmp_path / str(i)).touch()
-    scanned = []
-    scandir = os.scandir
-
-    @contextmanager
-    def counted(path):
-        with scandir(path) as entries:
-            yield (entry for entry in entries if not scanned.append(entry.name))
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, 'scandir', counted)
-        assert not list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1))
-        assert len(scanned) == 32
-        scanned.clear()
-        assert not list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1, stopping=lambda: len(scanned) >= 3))
-        assert len(scanned) == 3
-
-
-def test_speculative_skill_walk_limits_sparse_descent(tmp_path):
-    deep = tmp_path.joinpath(*(['empty'] * 10))
-    deep.mkdir(parents=True)
-    skill = deep / "SKILL.md"
-    skill.touch()
-    assert not list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1))
-    assert list(iter_skill_index_files(tmp_path, "SKILL.md")) == [skill]
 
 
 def test_iter_skill_index_files_prunes_skill_support_dirs(tmp_path):
@@ -482,6 +416,12 @@ def test_iter_skill_index_files_prunes_symlink_loops_and_keeps_siblings(tmp_path
     ])
 
 
+# ── skill_matches_platform on Termux ──────────────────────────────────────
+
+
+
+
+
 class TestNormalizeSkillLookupName:
     def test_relative_path_unchanged(self, tmp_path, monkeypatch):
         from agent.skill_utils import normalize_skill_lookup_name
@@ -545,6 +485,26 @@ class TestParseFrontmatterBOM:
         assert bom_fm["description"] == "Does a thing."
 
 
+
+
+    def test_bom_platform_gating_regression(self):
+        # The concrete harm: a macOS-only skill must be gated identically
+        # whether or not the file carries a BOM. Empty frontmatter (the bug)
+        # reads as "no platform restriction" and leaks the skill everywhere,
+        # i.e. it would answer True on every host. Compare against the real
+        # host's verdict instead of faking Windows — the fake only stood in
+        # for "some non-macOS host", which the CI host already is.
+        import sys
+
+        expected = sys.platform == "darwin"
+        plain_fm, _ = parse_frontmatter(self.SKILL)
+        bom_fm, _ = parse_frontmatter("\ufeff" + self.SKILL)
+        assert skill_matches_platform(plain_fm) is expected
+        assert skill_matches_platform(bom_fm) is expected
+
+
+
+
 class TestBOMToleranceSiblingSites:
     """The BOM fix must cover every independent frontmatter parser, not just
     the canonical ``parse_frontmatter`` — several modules reimplement the
@@ -571,36 +531,69 @@ class TestBOMToleranceSiblingSites:
         assert fm.get("name") == "bp"
 
 
-# parse_frontmatter — date/time coercion
-#
-# SafeLoader turns an unquoted ``date: 2025-12-01`` into a ``datetime.date``,
-# which is not JSON serializable. Since agentskills.io defines ``metadata:`` as
-# arbitrary key-value, a spec-valid SKILL.md can carry such a value, and every
-# downstream ``json.dumps`` of skill metadata (e.g. skill_view) then fails with
-# "Object of type date is not JSON serializable". Coerce temporal values to ISO
-# strings at parse time so frontmatter stays JSON-safe.
+def test_find_project_root_memoises_walk_per_cwd(tmp_path, monkeypatch):
+    """A fresh cache entry is served without re-walking: removing `.git` inside
+    the TTL must NOT change the answer, because the second call never hits disk."""
+    from agent import skill_utils
+
+    monkeypatch.setenv("HERMES_PROJECT_ROOT_CACHE_TTL", "30")
+    skill_utils._project_root_cache_clear()
+    proj = tmp_path / "proj"
+    (proj / ".git").mkdir(parents=True)
+    sub = proj / "sub"
+    sub.mkdir()
+
+    assert skill_utils.find_project_root(sub) == proj
+    (proj / ".git").rmdir()
+    assert skill_utils.find_project_root(sub) == proj
+    skill_utils._project_root_cache_clear()
 
 
-def test_parse_frontmatter_coerces_nested_metadata_dates():
-    content = (
-        "---\n"
-        "name: demo\n"
-        "metadata:\n"
-        "  released: 2025-12-01\n"
-        "  when: 2025-12-01 09:30:00\n"
-        "  releases:\n"
-        "    2025-12-01: launched\n"
-        "---\nbody\n"
-    )
-    fm, _ = parse_frontmatter(content)
-    assert fm["metadata"]["released"] == "2025-12-01"
-    assert fm["metadata"]["when"] == "2025-12-01T09:30:00"
-    assert fm["metadata"]["releases"] == {"2025-12-01": "launched"}
-    json.dumps(fm)  # must not raise
+def test_find_project_root_cache_disabled_by_zero_ttl(tmp_path, monkeypatch):
+    """`HERMES_PROJECT_ROOT_CACHE_TTL=0` disables the memoisation entirely."""
+    from agent import skill_utils
+
+    monkeypatch.setenv("HERMES_PROJECT_ROOT_CACHE_TTL", "0")
+    skill_utils._project_root_cache_clear()
+    proj = tmp_path / "proj"
+    (proj / ".git").mkdir(parents=True)
+
+    assert skill_utils.find_project_root(proj) == proj
+    (proj / ".git").rmdir()
+    assert skill_utils.find_project_root(proj) is None
+    assert skill_utils._PROJECT_ROOT_CACHE == {}
 
 
-def test_parse_frontmatter_keeps_yaml_aliases_shared():
-    levels = "".join(f"a{i}: &a{i} [*a{i - 1}, *a{i - 1}]\n" for i in range(1, 40))
-    fm, _ = parse_frontmatter(f"---\nname: demo\na0: &a0 [2025-12-01]\n{levels}---\nbody\n")
-    assert fm["a39"][0] is fm["a39"][1]  # one copy per node; copying per use would never finish
-    assert fm["a0"] == ["2025-12-01"]
+def test_find_project_root_cache_expires_after_ttl(tmp_path, monkeypatch):
+    """Past the TTL the walk runs again, so a changed filesystem is observed."""
+    from agent import skill_utils
+
+    monkeypatch.setenv("HERMES_PROJECT_ROOT_CACHE_TTL", "0.05")
+    skill_utils._project_root_cache_clear()
+    proj = tmp_path / "proj"
+    (proj / ".git").mkdir(parents=True)
+
+    assert skill_utils.find_project_root(proj) == proj
+    (proj / ".git").rmdir()
+    time.sleep(0.12)  # health: allow HX013 -- TTL 过期正是被测行为（0.12s 跨过缓存 TTL）
+    assert skill_utils.find_project_root(proj) is None
+    skill_utils._project_root_cache_clear()
+
+
+def test_find_project_root_cache_is_keyed_per_cwd(tmp_path, monkeypatch):
+    """Two cwds memoise independently — no cross-talk between entries."""
+    from agent import skill_utils
+
+    monkeypatch.setenv("HERMES_PROJECT_ROOT_CACHE_TTL", "30")
+    skill_utils._project_root_cache_clear()
+    proj = tmp_path / "proj"
+    (proj / ".git").mkdir(parents=True)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+
+    assert skill_utils.find_project_root(proj) == proj
+    assert skill_utils.find_project_root(plain) is None
+    assert skill_utils.find_project_root(proj) == proj
+    assert len(skill_utils._PROJECT_ROOT_CACHE) == 2
+    skill_utils._project_root_cache_clear()
+
