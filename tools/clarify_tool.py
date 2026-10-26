@@ -3,7 +3,12 @@ Schema, validation and a thin dispatcher; the UI lives in a platform-provided
 callback (cli.py, gateway/run.py, tui_gateway)."""
 
 import json
+import logging
 from typing import Callable, Dict, List, Optional
+
+from approval.context import _fire_approval_hook, get_current_session_key
+
+logger = logging.getLogger(__name__)
 
 MAX_CHOICES = 4  # the UI always appends an "Other (type your answer)" row
 MAX_QUESTIONS = 5  # independent questions per call
@@ -110,6 +115,38 @@ def _result(normalized: list[dict], reply: dict, shown: list[dict] | None = None
     if reply.get("notice"):
         result["notice"] = str(reply["notice"])
     return json.dumps(result, ensure_ascii=False)
+
+
+def fire_clarify_hook(phase: str, question: str = "", choice: Optional[str] = None,
+                      surface: str = "cli") -> None:
+    """Local patch (2026-09-19): let a clarify prompt drive the approval observers
+    (``pre_approval_request`` / ``post_approval_response``).
+
+    Observers of those events are the surfaces that key off "the agent was blocked on a human" —
+    e.g. a desktop taskbar flash. Clarify was the one such path with no hook at all, so it stayed
+    invisible. ``phase`` is ``"pre"`` (the prompt is about to be shown) or ``"post"`` (it is over:
+    answered, timed out, cancelled).
+
+    Best-effort by design: the observers cannot veto anything and a missing plugin system must
+    never affect the question itself, so every failure here is swallowed.
+    """
+    payload = {
+        "command": f"clarify: {(question or '').strip()[:80]}",
+        "description": "clarify",
+        "pattern_key": "clarify",
+        "pattern_keys": ["clarify"],
+        "session_key": get_current_session_key(),
+        "surface": surface,
+    }
+    try:
+        if phase == "post":
+            payload["choice"] = choice or "answered"
+            _fire_approval_hook("post_approval_response", **payload)
+        else:
+            _fire_approval_hook("pre_approval_request", **payload)
+    except Exception:
+        logger.debug("clarify hook failed (observers are optional)", exc_info=True)
+        return
 
 
 def clarify_tool(questions, callback: Optional[Callable] = None) -> str:

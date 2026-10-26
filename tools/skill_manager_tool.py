@@ -31,6 +31,7 @@ from agent.skill_utils import (
     is_skill_description_truncated_for_prompt,
     iter_skill_index_files,
     parse_frontmatter as _parse_frontmatter,
+    SKILL_FRONTMATTER_MAX_BYTES,
     SKILL_PROMPT_DESC_LIMIT)
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
@@ -163,7 +164,7 @@ def _validate_category(category: Optional[str]) -> Optional[str]:
     return _check_identifier(category, "Category", invalid)
 
 
-def _validate_frontmatter(content: str) -> Optional[str]:
+def _validate_frontmatter(content: str, new_skill: bool = False) -> Optional[str]:
     """Validate frontmatter (name + description) and a non-empty body."""
     if not content.strip():
         return "Content cannot be empty."
@@ -187,6 +188,12 @@ def _validate_frontmatter(content: str) -> Optional[str]:
         return f"Description exceeds {MAX_DESCRIPTION_LENGTH} characters."
     if not content[end_match.end() + 3:].strip():
         return "SKILL.md must have content after the frontmatter (instructions, procedures, etc.)."
+    fm_bytes = len(content[: end_match.end() + 3].encode("utf-8"))
+    if new_skill and fm_bytes > SKILL_FRONTMATTER_MAX_BYTES:
+        return (
+            f"Frontmatter is {fm_bytes:,} bytes (limit {SKILL_FRONTMATTER_MAX_BYTES:,}). Skill "
+            f"discovery reads only the head of SKILL.md to route skills, so the frontmatter must "
+            f"stay inside that window — move long metadata or prose into the body.")
     return None
 
 
@@ -499,7 +506,7 @@ def _clip(text: str, n: int, ellipsis: str) -> str:
 
 def _create_skill(name: str, content: str, category: str | None = None) -> dict[str, Any]:
     if err := (_validate_name(name) or _validate_category(category)
-               or _validate_frontmatter(content) or _validate_content_size(content)):
+               or _validate_frontmatter(content, new_skill=True) or _validate_content_size(content)):
         return _err(err)
     if existing := _find_skill(name):
         return _err(f"A skill named '{name}' already exists at {existing['path']}.")

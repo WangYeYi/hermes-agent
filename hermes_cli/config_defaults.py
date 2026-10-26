@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- 本地补丁 squash 合并后体积超限；拆包/迁 topic 模块属单独重构，不在本次更新收尾范围
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -1453,6 +1454,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "prune_builtins": False,
         # TTL purge of skills/.archive/: 0 = never; > 0 lets the explicit `hermes curator purge`
         # delete older archived skills (never automatic; logged in the ledger).
+        # Local patch: skill names the deterministic pass must never touch (no stale, no archive).
+        # Complements `pin`: pin is per-skill state in .usage.json and is refused for bundled /
+        # hub-installed skills, while this list is config-side and covers exactly those cases.
+        "never_archive": [],
         "archive_ttl_days": 0,
         # Before a consolidation pass (the only one that rewrites skill content in place), snapshot
         # ~/.hermes/skills/ to ~/.hermes/skills/.curator_backups/<utc-iso>/skills.tar.gz (`hermes curator

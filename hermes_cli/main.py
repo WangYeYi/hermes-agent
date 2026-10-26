@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# health: allow FILE_LINES -- 本地补丁 squash 合并后体积超限；拆包/迁 topic 模块属单独重构，不在本次更新收尾范围
 """Hermes CLI - Main entry point.
 
 Usage:
@@ -3035,6 +3036,13 @@ def _default_to_chat(args) -> None:
 @survives_full_disk
 def main():
     """Main entry point for hermes CLI."""
+    # Set the active platform early so downstream code that reads
+    # HERMES_PLATFORM (skill filtering, platform_disabled lookup, etc.)
+    # sees 'cli' when the agent is invoked from the terminal.
+    # setdefault() ensures a gateway-imported main() that already set
+    # the variable is never overwritten. (local patch f8f5dc1283,
+    # re-applied on the 2026-09-05 upstream main.)
+    os.environ.setdefault("HERMES_PLATFORM", "cli")
     _set_process_title()
     _warn_if_unsupervised_pid1()
     _advertise_agent_env()

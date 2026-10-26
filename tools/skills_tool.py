@@ -24,6 +24,7 @@ from agent.skill_utils import (
     EXCLUDED_SKILL_DIRS as _EXCLUDED_SKILL_DIRS,
     SKILL_SUPPORT_DIRS as _SKILL_SUPPORT_DIRS,
     is_skill_support_path as _is_skill_support_path,
+    read_skill_head as _read_skill_head,
 )
 from tools.skills_tool_setup import (
     SkillReadinessStatus, _build_setup_note, _capture_required_environment_variables,
@@ -428,7 +429,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
                     continue
                 try:
                     frontmatter, description = _memo_parse(
-                        "row", skill_md, _read_skill_text(skill_md)[:4000], _catalog_row_fields)
+                        "row", skill_md, _read_skill_head(skill_md), _catalog_row_fields)
                     if not isinstance(description, str):  # memo-shared value: detach it
                         description = copy.deepcopy(description)
                     rows.append((
